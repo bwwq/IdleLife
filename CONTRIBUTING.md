@@ -34,7 +34,7 @@ python -m venv .venv
 # source .venv/bin/activate  # Linux/Mac
 
 # 安装依赖
-pip install requests rich pyjson5
+pip install requests rich pyjson5 json5
 ```
 
 ### 代码规范
