@@ -5,6 +5,8 @@ from rich.panel import Panel
 from rich.live import Live
 from rich.text import Text
 from core.utils import print_warning, print_error, console
+import os
+from datetime import datetime
 
 class AIBrain:
     def __init__(self, config):
@@ -50,6 +52,7 @@ class AIBrain:
                 if 'choices' not in data or not data['choices']:
                     error_msg = self._parse_error(data)
                     print_error(f"🧠 API响应异常: {error_msg}")
+                    self._log_response_error(response, "Missing choices in response", data)
                     
                     if attempt < max_retries - 1:
                         print_warning(f"⏳ {retry_delay}秒后重试...")
@@ -64,7 +67,7 @@ class AIBrain:
                 return content, usage
                 
             except Exception as e:
-                print_error(f"🧠 AI思考出错: {e}")
+                self._log_request_error(e)
                 
                 if attempt < max_retries - 1:
                     print_warning(f"⏳ {retry_delay}秒后重试...")
@@ -164,7 +167,7 @@ class AIBrain:
                     return None, None
                 
             except Exception as e:
-                print_error(f"🧠 流式请求出错: {e}")
+                self._log_request_error(e)
                 
                 if attempt < max_retries - 1:
                     print_warning(f"⏳ {retry_delay}秒后重试...")
@@ -187,4 +190,69 @@ class AIBrain:
             return data['message']
         return '未知API错误'
 
+    def _log_request_error(self, err):
+        """打印并落盘请求错误"""
+        import requests
+        timestamp = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
+        provider = self.config.provider_name
+        log_lines = [f"[{timestamp}] Provider={provider} Error={err}"]
+        
+        if isinstance(err, requests.exceptions.RequestException):
+            resp = getattr(err, "response", None)
+            print_error(f"🧠 请求失败: {err}")
+            if resp is not None:
+                status = resp.status_code
+                body_preview = ""
+                try:
+                    body_preview = resp.text[:800]
+                except Exception:
+                    body_preview = "<无法读取响应体>"
+                print_warning(f"HTTP {status} 返回: {body_preview}")
+                log_lines.extend(self._format_response_error(resp))
+            else:
+                log_lines.append("No response object")
+        else:
+            print_error(f"🧠 AI思考出错: {err}")
+        
+        self._append_error_log(log_lines)
 
+    def _log_response_error(self, response, context="", parsed_json=None):
+        """记录HTTP响应的错误内容"""
+        ts = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S UTC')
+        log_lines = [f"[{ts}] Provider={self.config.provider_name} Context={context}"]
+        formatted = self._format_response_error(response, parsed_json)
+        log_lines.extend(formatted)
+        # 终端也输出关键信息
+        try:
+            print_warning(f"{context or 'API错误'} | HTTP {response.status_code}: {response.text[:800]}")
+        except Exception:
+            pass
+        self._append_error_log(log_lines)
+
+    def _format_response_error(self, response, parsed_json=None):
+        lines = [f"HTTP {response.status_code} URL={response.url}"]
+        try:
+            text_body = response.text
+        except Exception:
+            text_body = "<无法读取响应体>"
+        lines.append(f"Response Text: {text_body[:2000]}")
+        if parsed_json:
+            try:
+                lines.append(f"Parsed JSON: {json.dumps(parsed_json, ensure_ascii=False)[:2000]}")
+            except Exception:
+                lines.append("Parsed JSON: <无法序列化>")
+        return lines
+
+    def _append_error_log(self, lines):
+        """Append error info to logs/ai_errors.log"""
+        log_dir = "logs"
+        log_file = os.path.join(log_dir, "ai_errors.log")
+        try:
+            os.makedirs(log_dir, exist_ok=True)
+            with open(log_file, "a", encoding="utf-8") as f:
+                for line in lines:
+                    f.write(f"{line}\n")
+                f.write("\n")
+        except Exception as e:
+            # As a last resort, surface file-write issues to the terminal
+            print_warning(f"无法写入日志文件 {log_file}: {e}")

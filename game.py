@@ -22,10 +22,11 @@ if sys.platform == 'win32':
     except Exception:
         pass
 
-# 强制重配置这些流为utf-8
-sys.stdout.reconfigure(encoding='utf-8')
-if hasattr(sys, 'stderr'):
-    sys.stderr.reconfigure(encoding='utf-8')
+# 强制重配置这些流为utf-8 (仅在可用时)
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+if hasattr(sys, "stderr") and hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8")
 
 # ================= 模块导入 =================
 from core.config import Config

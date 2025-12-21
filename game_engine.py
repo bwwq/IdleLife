@@ -2,7 +2,6 @@ import time
 import random
 import sys
 import json
-import msvcrt
 from rich.layout import Layout
 from rich.live import Live
 from rich.panel import Panel
@@ -19,6 +18,62 @@ from systems.combat import CombatSystem, Skill
 from systems.events import DynamicEventSystem
 from systems.relationships import RelationshipSystem
 import uuid
+
+# Cross-platform non-blocking keyboard input
+if sys.platform == "win32":
+    import msvcrt
+
+    class InputHandler:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def poll_key(self):
+            if msvcrt.kbhit():
+                key = msvcrt.getch()
+                if key in (b"\x00", b"\xe0"):
+                    # Discard extended key codes (arrows, function keys).
+                    if msvcrt.kbhit():
+                        msvcrt.getch()
+                    return None
+                try:
+                    text = key.decode("utf-8", errors="ignore").lower()
+                    return text or None
+                except Exception:
+                    return None
+            return None
+else:
+    import select
+    import termios
+    import tty
+
+    class InputHandler:
+        def __init__(self):
+            self._fd = None
+            self._old_settings = None
+
+        def __enter__(self):
+            # Only switch to cbreak mode if we have a real TTY
+            if sys.stdin.isatty():
+                self._fd = sys.stdin.fileno()
+                self._old_settings = termios.tcgetattr(self._fd)
+                tty.setcbreak(self._fd)
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            if self._old_settings and self._fd is not None:
+                termios.tcsetattr(self._fd, termios.TCSADRAIN, self._old_settings)
+            return False
+
+        def poll_key(self):
+            if not sys.stdin.isatty():
+                return None
+            ready, _, _ = select.select([sys.stdin], [], [], 0)
+            if ready:
+                return sys.stdin.read(1).lower()
+            return None
 
 class GameEngine:
     def __init__(self, config=None, reset_save=False, save_file=None):
@@ -685,47 +740,48 @@ HP: {p.game_stats['HP']}/{p.game_stats['MaxHP']}
         last_time = 0
         
         try:
-            while not self.game_over:
-                # 输入检测
-                if msvcrt.kbhit():
-                    key = msvcrt.getch()
-                    if key.lower() == b'f':
-                        self.paused = not self.paused
-                        status = "暂停" if self.paused else "继续"
-                        print_warning(f"\n⏸️  游戏{status}")
-                    elif key.lower() == b'q':
-                        print_warning("\n💾 正在保存并退出...")
-                        self.player.save()
-                        self.game_over = True
-                        break
-                    elif key.lower() == b's':
-                        # 查看摘要和状态
-                        console.clear()
-                        print_header(f"📜 {self.player.name} 的人生小结")
-                        
-                        summary = self.player.save_data.get('summary', '暂无摘要')
-                        print_info(f"\n[长期记忆]\n{summary}")
-                        
-                        history = self.player.save_data.get('event_history', [])
-                        print_info(f"\n[短期记忆 ({len(history)}条)]")
-                        for h in history[-5:]:
-                            print(f"  - [{h['时间']}] {h['描述']}")
+            with InputHandler() as input_handler:
+                while not self.game_over:
+                    # 输入检测
+                    key = input_handler.poll_key()
+                    if key:
+                        if key == 'f':
+                            self.paused = not self.paused
+                            status = "暂停" if self.paused else "继续"
+                            print_warning(f"\n⏸️  游戏{status}")
+                        elif key == 'q':
+                            print_warning("\n💾 正在保存并退出...")
+                            self.player.save()
+                            self.game_over = True
+                            break
+                        elif key == 's':
+                            # 查看摘要和状态
+                            console.clear()
+                            print_header(f"📜 {self.player.name} 的人生小结")
                             
-                        console.input("\n按回车键返回游戏...")
-                        console.clear()
-                        # 重绘界面提示
-                        print_header("✨ 游戏继续 ✨")
-                        print_info(f"当前角色: {self.player.name} | 'F'暂停 | 'S'查看摘要 | 'Q'退出")
+                            summary = self.player.save_data.get('summary', '暂无摘要')
+                            print_info(f"\n[长期记忆]\n{summary}")
+                            
+                            history = self.player.save_data.get('event_history', [])
+                            print_info(f"\n[短期记忆 ({len(history)}条)]")
+                            for h in history[-5:]:
+                                print(f"  - [{h['时间']}] {h['描述']}")
+                                
+                            console.input("\n按回车键返回游戏...")
+                            console.clear()
+                            # 重绘界面提示
+                            print_header("✨ 游戏继续 ✨")
+                            print_info(f"当前角色: {self.player.name} | 'F'暂停 | 'S'查看摘要 | 'Q'退出")
 
-                if not self.paused:
-                    current_time = time.time()
-                    if current_time - last_time >= self.config.speed:
-                        self.run_turn()
-                        last_time = time.time()
-                        # 显示倒计时提示，不用每次都刷屏，只在回合结束提示一下
-                        # print_info(f"⏳ 等待 {self.config.speed}s ...")
-                
-                time.sleep(self.config.ui_refresh_rate)
+                    if not self.paused:
+                        current_time = time.time()
+                        if current_time - last_time >= self.config.speed:
+                            self.run_turn()
+                            last_time = time.time()
+                            # 显示倒计时提示，不用每次都刷屏，只在回合结束提示一下
+                            # print_info(f"⏳ 等待 {self.config.speed}s ...")
+                    
+                    time.sleep(self.config.ui_refresh_rate)
 
         except KeyboardInterrupt:
             print_warning("\n\n⚠️  检测到强制退出信号...")
