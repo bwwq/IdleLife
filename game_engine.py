@@ -368,40 +368,18 @@ class GameEngine:
 
         # 3. 提取角色人设核心信息
         char_desc = p.profile.get('角色描述', '一名冒险者')[:150]  # 限制长度
-        # 3. 提取角色人设核心信息
-        char_desc = p.profile.get('角色描述', '一名冒险者')[:150]  # 限制长度
-
-        # 心理特征摘要 (使用helper方法)
-        psych_summary = self._extract_trait_summary(p.profile, '心理特征')
 
         # 语言特征摘要 (使用helper方法)
         lang_summary = self._extract_trait_summary(p.profile, '语言特征')
 
-        # 注入家庭信息
-        family_info = ""
-        current_char = p.save_data.get('family_tree', {}).get('members', {}).get(p.save_data.get('current_character_id'), {})
-        spouse = current_char.get('spouse_name')
-        children = p.get_children()
-
-        if spouse:
-            family_info += f"配偶: {spouse} "
-        if children:
-            child_names = [c[1]['name'] for c in children]
-            family_info += f"孩子: {', '.join(child_names)} "
-
-        if family_info:
-            extra_context += f" [家庭关系: {family_info}]"
-
         prompt = f"""【角色名称】{p.name}
 【角色描述】{char_desc}
-{'【性格特点】'+psych_summary if psych_summary else ''}
 {'【说话风格】'+lang_summary if lang_summary else ''}
 {'【特质】'+','.join(p.get_traits()) if p.get_traits() else ''}
 【当前状态】Lv{stats['等级']} {p.save_data.get('race', '人类')} | HP:{int(stats['HP'])}/{int(stats['MaxHP'])} | {san_status}
 
 【当前事件】
 [{event_type}] {event_data}
-{extra_context}
 
 请以{p.name}的第一人称写一段对事件的简短反应（一个段落以内），严格符合上述角色资料中的[性格]和[说话风格]。不要编造不存在的信息。
 {"精神崩溃，经常胡言乱语。" if san < 20 else ""} {"精神恍惚，偶尔会说错话。" if san < 40 and san > 20 else ""}
