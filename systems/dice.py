@@ -5,7 +5,7 @@ class DiceSystem:
     """
     CoC (Call of Cthulhu) 风格的 D100 骰子系统
     """
-    
+
     last_result = None
 
     @staticmethod
@@ -21,15 +21,15 @@ class DiceSystem:
             sides = int(match.group(2))
             operator = match.group(3)
             bonus = int(match.group(4) if match.group(4) else 0)
-            
+
             rolls = [random.randint(1, sides) for _ in range(count)]
             total = sum(rolls)
-            
+
             if operator == '+':
                 total += bonus
             elif operator == '-':
                 total -= bonus
-                
+
             return max(1, total) # 最小为1
         return random.randint(1, 100)
 
@@ -40,39 +40,39 @@ class DiceSystem:
         支持格式: [CHECK: 侦查] 或 {CHECK: 力量}
         """
         import re
-        
+
         # 正则匹配 [CHECK: 技能名]
         pattern = re.compile(r'[\[\{]CHECK: ?(.+?)[\]\}]', re.IGNORECASE)
-        
+
         def replace_func(match):
             check_name = match.group(1).strip()
             # 尝试在角色属性中查找对应技能或属性
             # 1. 精确匹配
             target_val = character.game_stats.get(check_name)
-            
+
             # 2. 尝试加"技能_"前缀匹配 (如果AI只写了"侦查")
             if target_val is None:
                 target_val = character.game_stats.get(f"技能_{check_name}")
-                
+
             # 3. 尝试模糊匹配 (比如"Force" -> "STR")
             if target_val is None:
                 map_dict = {"Force": "STR", "Strength": "STR", "Agility": "AGI", "Luck": "LUK", "Sanity": "SAN"}
                 target_val = character.game_stats.get(map_dict.get(check_name, ""))
-                
+
             # 4. 默认值
             if target_val is None:
                 target_val = 50 # 默认 50
-            
+
             roll_val, level, success = DiceSystem.check(check_name, target_val)
-            
+
             # 构建结果字符串
             color = "green" if success else "red"
             outcome = "成功" if success else "失败"
             if level == "critical": outcome = "大成功!"
             if level == "fumble": outcome = "大失败!"
-            
+
             return f"[[bold cyan]🎲 {check_name}判定[/bold cyan]: {roll_val}/{int(target_val)} -> [bold {color}]{outcome}[/bold {color}]]"
-            
+
         return pattern.sub(replace_func, text)
 
     @staticmethod
@@ -84,13 +84,13 @@ class DiceSystem:
         :return: (roll_value, result_string, is_success)
         """
         roll_val = random.randint(1, 100)
-        
+
         result_str = "失败"
         is_success = False
         level = "normal"
-        
+
         # 1-5 大成功 (调整了范围，不那么苛刻)
-        if roll_val <= 5: 
+        if roll_val <= 5:
             result_str = "[bold gold1]大成功![/bold gold1] (Critical)"
             is_success = True
             level = "critical"
@@ -113,7 +113,7 @@ class DiceSystem:
             result_str = "失败"
             is_success = False
             level = "failure"
-            
-        print_info(f"🎲 {check_name}检定({target_value}): [cyan]{roll_val}[/cyan] -> {result_str}")
+
+        print_info(f"🎲 {check_name}检定({target_value:.0f}): [cyan]{roll_val}[/cyan] -> {result_str}")
         DiceSystem.last_result = level
         return roll_val, level, is_success

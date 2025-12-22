@@ -94,6 +94,56 @@ class GameEngine:
         self.start_time = time.time()
         self.turns_since_save = 0
 
+    def _extract_trait_summary(self, profile, trait_key, num_keywords=3, num_examples=6):
+        """从指定特征中提取随机关键词、示例和描述
+
+        Args:
+            profile: 角色profile字典
+            trait_key: 特征键名，如 '心理特征' 或 '语言特征'
+            num_keywords: 抽取的关键词数量
+            num_examples: 抽取的示例数量
+        """
+        trait = profile.get(trait_key, {})
+        if isinstance(trait, str):
+            return trait[:100]
+        if not isinstance(trait, dict):
+            return ""
+
+        all_descriptions = []  # (subsection_name, description) tuples
+        all_keywords = []  # (subsection_name, keyword) tuples
+        all_examples = []
+
+        for section, data in trait.items():
+            if isinstance(data, dict):
+                if '描述' in data:
+                    all_descriptions.append((section, data['描述']))
+                if '关键词' in data:
+                    for kw in data['关键词']:
+                        all_keywords.append((section, kw))
+                if '示例' in data:
+                    all_examples.extend(data['示例'])
+
+        # 随机抽样
+        sampled_keywords = random.sample(all_keywords, min(num_keywords, len(all_keywords))) if all_keywords else []
+        sampled_examples = random.sample(all_examples, min(num_examples, len(all_examples))) if all_examples else []
+        sampled_desc = random.choice(all_descriptions) if all_descriptions else None
+
+        result = ""
+        # 添加描述
+        if sampled_desc:
+            section_name, desc_text = sampled_desc
+            result += f"[{section_name}]: {desc_text}"
+        # 格式化关键词: "子分类:关键词"
+        if sampled_keywords:
+            formatted_keywords = [f"{section}:{kw}" for section, kw in sampled_keywords]
+            result += "; 关键词："
+            result += "、".join(formatted_keywords)
+        # 添加示例
+        if sampled_examples:
+            examples_text = " | ".join([f'"{ex[:30]}..."' for ex in sampled_examples[:3]])
+            result += f" | 示例: {examples_text}"
+        return result
+
     def handle_combat(self, enemy):
         print_event("战斗", f"遭遇了 {enemy['名称']} (Lv{enemy.get('等级', 1)})!")
         self.session_stats['战斗次数'] += 1
@@ -237,62 +287,21 @@ class GameEngine:
         # 3. 提取角色人设核心信息
         char_desc = p.profile.get('角色描述', '一名冒险者')[:150]  # 限制长度
 
-        # 心理特征摘要
-        psych = p.profile.get('心理特征', {})
-        psych_summary = ""
-        if isinstance(psych, dict):
-            # 提取关键词
-            keywords = []
-            for section, data in psych.items():
-                if isinstance(data, dict) and '关键词' in data:
-                    keywords.extend(data['关键词'][:2])  # 每个部分取前2个关键词
-            if keywords:
-                psych_summary = "、".join(keywords[:6])  # 最多6个关键词
-        elif isinstance(psych, str):
-            psych_summary = psych[:50]
+        # 语言特征摘要 (使用helper方法)
+        lang_summary = self._extract_trait_summary(p.profile, '语言特征')
 
-        # 语言特征摘要
-        lang = p.profile.get('语言特征', {})
-        lang_summary = ""
-        if isinstance(lang, dict):
-            keywords = []
-            for section, data in lang.items():
-                if isinstance(data, dict) and '关键词' in data:
-                    keywords.extend(data['关键词'][:2])
-            if keywords:
-                lang_summary = "、".join(keywords[:6])
-            # 尝试获取示例
-            examples = []
-            for section, data in lang.items():
-                if isinstance(data, dict) and '示例' in data:
-                    examples.extend(data['示例'][:1])  # 每部分取1个示例
-            if examples:
-                lang_summary += f" | 示例: \"{examples[0][:30]}...\""
-        elif isinstance(lang, str):
-            lang_summary = lang[:50]
-
-        prompt = f"""【角色扮演指令】
-你现在必须完全扮演角色：{p.name}
-
-【角色设定】
-{char_desc}
-
-【性格特点】{psych_summary if psych_summary else '无特殊设定'}
-【说话风格】{lang_summary if lang_summary else '正常说话'}
+        prompt = f"""【角色名称】{p.name}
+【角色描述】{char_desc}
+{'【说话风格】'+lang_summary if lang_summary else ''}
+{'【特质】'+','.join(p.get_traits()) if p.get_traits() else ''}
 【当前状态】Lv{stats['等级']} {p.save_data.get('race', '人类')} | HP:{stats['HP']}/{stats['MaxHP']} | {san_status}
-【特质】{','.join(p.get_traits()) if p.get_traits() else '无'}
 
 【当前事件】
 [{event_type}] {event_data}
 {extra_context}
 
-【任务】
-以{p.name}的第一人称写一句简短反应（30字以内）。
-
-【重要要求】
-1. 必须使用角色的说话风格和口癖！例如chi酱应该用"咱"自称，带颜文字和表情。
-2. 即使在异世界，角色的语言习惯和人设也不会改变。
-3. 不要使用与角色人设不符的术语。技术宅不会说"运转周天"，会说"这buff真强"。
+请以{p.name}的第一人称写一段对事件的简短反应（一个段落以内），严格符合上述角色资料中的[性格]和[说话风格]。不要编造不存在的信息。
+{"精神崩溃，经常胡言乱语。" if san < 20 else ""} {"精神恍惚，偶尔会说错话。" if san < 40 and san > 20 else ""}
 """
         return prompt
 
@@ -592,26 +601,11 @@ class GameEngine:
         # 获取人设详细信息
         char_desc = player.profile.get('角色描述', '一名普通的冒险者')[:150]
 
-        # 提取语言特征关键词（与construct_prompt一致）
-        lang = player.profile.get('语言特征', {})
-        lang_summary = ""
-        if isinstance(lang, dict):
-            keywords = []
-            examples = []
-            for section, data in lang.items():
-                if isinstance(data, dict):
-                    if '关键词' in data:
-                        keywords.extend(data['关键词'][:2])
-                    if '示例' in data:
-                        examples.extend(data['示例'][:1])
-            if keywords:
-                lang_summary = "、".join(keywords[:6])
-            if examples:
-                lang_summary += f" | 例: \"{examples[0][:25]}...\""
-        elif isinstance(lang, str):
-            lang_summary = lang[:50]
-        else:
-            lang_summary = "正常说话"
+        # 心理特征摘要 (使用helper方法)
+        psych_summary = self._extract_trait_summary(player.profile, '心理特征')
+
+        # 语言特征摘要 (使用helper方法)
+        lang_summary = self._extract_trait_summary(player.profile, '语言特征')
 
         # 准确描述家庭状况
         if num_children == 0:
@@ -619,40 +613,34 @@ class GameEngine:
         else:
             family_desc = f"已婚，配偶是 {spouse_name}，有 {num_children} 个孩子"
 
-        prompt = f"""【角色扮演指令】
-你现在必须完全沉浸在角色：{player.name} 中。
-你的设定：{char_desc}
-你的口癖/说话风格：{lang_summary}
-你的性格标签：[{', '.join(traits)}]
-你的现状：{family_desc}
+        prompt = f"""## 角色决策时刻：
+我是 {player.name}。
+【角色设定】{char_desc}，
+【家庭状况】{family_desc}。
+{'【性格特点】'+psych_summary if psych_summary else ''}
+{'【语言特征】'+lang_summary if lang_summary else ''}
+【性格标签】[{', '.join(traits)}]
 
-【触发事件】：
-你在外面偶遇了 {lover_name} ({lover_desc})。对方对你释放了强烈的费洛蒙，试图诱惑你出轨，气氛变得燥热暧昧。
+【当前事件】
+你在外面偶遇了 {lover_name} ({lover_desc})。你嗅到了暧昧的气息，你们二人互有好感，气氛变得燥热难耐。
 
-【任务】：
-请以 {player.name} 的第一人称视角，用**极度符合你人设和口癖**的语气描写你的内心弹幕和最终决定。
-- 严禁使用“虽然...但是...责任感”这种AI味的说教！
-- 如果你是傲娇，就骂骂咧咧地拒绝；如果是魅魔，可能欲拒还迎；如果是老实人，就惊慌失措。
-- 必须生动、口语化。
-
-格式要求：
-一段内心独白(50字以内)
-[DECISION: ACCEPT] 或 [DECISION: REJECT]
+请以第一人称写一段对事件的决定和自我吐槽（一个段落以内），严格符合角色资料中的[性格]和[语言风格]。不要过分修辞，不要编造不存在的信息。禁止使用“虽然”、“但是”、“所以”等转折词。
+在最后单独一行输出：[DECISION: ACCEPT] 或 [DECISION: REJECT]
 """
         # 3. 调用AI
-        print_info(f"🤔 {player.name} 正在面对诱惑进行内心挣扎...")
+        print_info(f"🤔 {player.name} 正在面对 {lover_name} 的诱惑进行内心挣扎...")
         content, usage = self.ai.think_and_act(prompt)
         self.process_ai_response(content, usage)
 
         # 4. 解析结果
         if content and "[DECISION: ACCEPT]" in content:
-            print_warning(f"💓 [AI决定] 你未能抵挡诱惑...")
+            print_warning(f"💓 [决定] 你未能抵挡 {lover_name} 的诱惑...")
             # 执行亲密
             success, is_pregnant = RelationshipSystem.attempt_intimacy(player, lover_npc)
             if success:
-                player.add_event_to_history("出轨", f"未能抵挡诱惑，与 {lover_name} 发生了关系 (AI决策)", "情感波折")
+                player.add_event_to_history("出轨", f"未能抵挡诱惑，与 {lover_name} 发生了关系", "情感波折")
         else:
-            print_success(f"🛡️ [AI决定] 你拒绝了诱惑，守住了底线。")
+            print_success(f"🛡️ [决定] 你拒绝了 {lover_name} 的诱惑，守住了底线。")
 
     def run_turn(self):
         self.session_stats['回合数'] += 1
@@ -1184,17 +1172,18 @@ class GameEngine:
                 print_warning("暂无足够事件生成总结。")
                 return
 
+            lang_summary = self._extract_trait_summary(self.player.profile, '语言特征')
+
             text = ""
             for h in recent_events:
                 text += f"[{h['时间']}] {h['描述']} -> {h['结果']}\n"
 
-            prompt = f"""
-请根据以下冒险日志，用一段通俗幽默的话总结 {self.player.name} 这次的游戏经历（100字左右）：
-重点关注：发生了什么趣事、获得了什么成就、以及最后的结局（是主动退出还是意外死亡）。
-请用第三人称叙述，像在讲故事一样。
-
-日志：
+            prompt = f"""# 日志：
 {text}
+
+根据以上冒险日志，用一段话总结 {self.player.name} 这次的冒险经历（100字左右）：
+重点关注：发生了什么趣事、获得了什么成就、以及最后的结局（是主动退出还是意外死亡）。
+请用第三人称叙述，像在讲故事一样，适当贴近 {self.player.name} 的【语言特征】:{lang_summary}。
 """
             content, usage = self.ai.think_and_act(prompt)
             if content:
