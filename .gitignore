@@ -55,11 +55,13 @@ ENV/
 .DS_Store
 Thumbs.db
 
+
 # ==================== 其他 ====================
 *.orig
 .cache/
-
 # ==================== logs ====================
 *.log
 log/
 logs/
+
+characters/wuming.json
