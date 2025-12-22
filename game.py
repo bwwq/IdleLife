@@ -23,8 +23,9 @@ if sys.platform == 'win32':
         pass
 
 # 强制重配置这些流为utf-8
-sys.stdout.reconfigure(encoding='utf-8')
-if hasattr(sys, 'stderr'):
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8')
+if hasattr(sys, 'stderr') and hasattr(sys.stderr, 'reconfigure'):
     sys.stderr.reconfigure(encoding='utf-8')
 
 # ================= 模块导入 =================
@@ -38,20 +39,20 @@ def show_save_menu():
     """显示存档选择菜单"""
     os.system('cls' if os.name == 'nt' else 'clear')
     console.print("\n[bold cyan]=========== [游戏] 神奇的放置自己 V2.1 (Refactored) ===========[/bold cyan]\n")
-    
+
     # 扫描现有存档
     # 优先扫描 saves/ 目录下的新存档
     saves = []
-    
+
     # 1. 扫描 saves/ 目录
     if os.path.exists('saves'):
         saves_in_dir = glob.glob(os.path.join('saves', 'save_*.json'))
         saves.extend(saves_in_dir)
-        
+
     # 2. 扫描根目录下的旧存档 (为了兼容)
     root_saves = glob.glob('save_*.json')
     saves.extend(root_saves)
-    
+
     # 去重 (以防万一)
     saves = sorted(list(set(saves)), reverse=True) # 按时间倒序(文件名通常含时间戳)
 
@@ -69,7 +70,7 @@ def show_save_menu():
             try:
                 with open(save, 'r', encoding='utf-8') as f:
                     data = json.load(f)
-                
+
                 # 兼容不同层级的数据结构
                 char_name = "未知"
                 char_id = data.get('current_character_id')
@@ -77,39 +78,39 @@ def show_save_menu():
                     member = data['family_tree']['members'].get(char_id)
                     if member:
                         char_name = member.get('name', '未知')
-                
+
                 level = data.get('base_stats', {}).get('等级', 1)
                 gene_score = data.get('player_gene_score', '?')
-                
+
                 generation = 1
                 if char_id and 'family_tree' in data:
                     member = data['family_tree']['members'].get(char_id)
                     if member:
                         generation = member.get('generation', 1)
-                
+
                 race = data.get('race', '未知')
                 age = data.get('age', 18)
                 max_age = data.get('max_age', 80)
-                
+
                 table.add_row(
-                    str(i), 
+                    str(i),
                     os.path.basename(save), # 只显示文件名
-                    char_name, 
+                    char_name,
                     str(race),
-                    f"{age}/{max_age}岁", 
-                    f"Lv.{level}", 
+                    f"{age}/{max_age}岁",
+                    f"Lv.{level}",
                     f"第{generation}代 (基因{gene_score})"
                 )
             except:
                 table.add_row(str(i), save, "[读取错误]", "", "", "", "")
-        
+
         console.print(table)
         console.print()
-    
+
     console.print(f"  [yellow]0.[/yellow] [新建] 新建存档")
     console.print(f"  [cyan]S.[/cyan] [设置] 切换 API 渠道")
     console.print(f"  [red]Q.[/red] [退出] 退出游戏\n")
-    
+
     return saves
 
 def select_from_list(items, prompt, name_key=None):
@@ -121,7 +122,7 @@ def select_from_list(items, prompt, name_key=None):
         else:
             display = str(item)
         console.print(f"  [green]{i}.[/green] {display}")
-    
+
     while True:
         try:
             choice = console.input("\n请选择 (输入数字, 0/Q返回): ").strip().lower()
@@ -138,25 +139,25 @@ def create_new_save(config):
     """创建新存档：选择角色和世界观"""
     os.system('cls' if os.name == 'nt' else 'clear')
     console.print("\n[bold cyan]=========== [新建] 新建存档 ===========[/bold cyan]\n")
-    
+
     # 选择角色
     if config.characters:
         console.print("[bold yellow][角色] 选择角色:[/bold yellow]")
         char_idx = select_from_list(config.characters, "", name_key='name')
         if char_idx is None: return False
         config.active_char_idx = char_idx
-    
+
     # 选择世界观
     if config.worlds:
         console.print("\n[bold yellow][世界] 选择世界观:[/bold yellow]")
         world_idx = select_from_list(config.worlds, "", name_key='name')
         if world_idx is None: return False
         config.active_world_idx = world_idx
-    
+
     console.print(f"\n[green]✅ 已选择: {config.characters[config.active_char_idx]['name']} "
                  f"@ {config.worlds[config.active_world_idx]['name']}[/green]")
     time.sleep(1)
-    
+
     return True
 
 def show_settings_menu(config):
@@ -164,15 +165,15 @@ def show_settings_menu(config):
     while True:
         os.system('cls' if os.name == 'nt' else 'clear')
         console.print("\n[bold cyan]=========== [设置] API 渠道选择 ===========[/bold cyan]\n")
-        
+
         providers = config.api_providers
         current_idx = config.active_provider_idx
-        
+
         if not providers:
             console.print("[red]❗ 没有配置任何 API 渠道，请检查 config.json5[/red]")
             console.input("\n按回车返回...")
             return
-        
+
         # 显示渠道列表
         table = Table(title="[可用渠道]", box=box.SIMPLE, show_header=True, header_style="bold cyan")
         table.add_column("序号", style="green", justify="right", width=4)
@@ -180,7 +181,7 @@ def show_settings_menu(config):
         table.add_column("渠道名称", style="bold white")
         table.add_column("模型", style="dim")
         table.add_column("Base URL", style="dim", max_width=40)
-        
+
         for i, p in enumerate(providers):
             status = "[✔ 当前]" if i == current_idx else ""
             name = p.get('name', '未命名')
@@ -189,30 +190,30 @@ def show_settings_menu(config):
             # 截断过长的 URL
             if len(base_url) > 35:
                 base_url = base_url[:32] + "..."
-            
+
             row_style = "bold green" if i == current_idx else None
             table.add_row(str(i + 1), status, name, model, base_url, style=row_style)
-        
+
         console.print(table)
         console.print(f"\n  [dim]当前使用: {config.provider_name}[/dim]")
-        
+
         # 显示流式传输状态
         streaming_status = "[green]开启[/green]" if config.streaming else "[red]关闭[/red]"
         console.print(f"\n  [cyan]T.[/cyan] 流式传输: {streaming_status}")
         console.print(f"  [red]0.[/red] 返回主菜单\n")
-        
+
         choice = console.input("请选择 (数字选渠道 / T切换流式): ").strip().lower()
-        
+
         if choice in ['0', 'q', '']:
             return
-        
+
         if choice == 't':
             new_state = config.toggle_streaming()
             status_text = "开启" if new_state else "关闭"
             console.print(f"[green]✅ 流式传输已{status_text}[/green]")
             time.sleep(0.8)
             continue
-        
+
         try:
             idx = int(choice) - 1
             if 0 <= idx < len(providers):
@@ -240,30 +241,30 @@ def main():
 
     while True:
         saves = show_save_menu()
-        
+
         prompt = "请选择 (输入数字·0新建·Q退出): "
         if saves:
             prompt = "请选择 (回车继续·数字加载·0新建·Q退出): "
-            
+
         choice = console.input(prompt).strip().lower()
-        
+
         if choice == '':
             if saves:
                 choice = '1' # 默认加载第一个(最新)
             else:
                 choice = '0' # 无存档则新建
-        
+
         if choice == 'q':
             console.print("\n[yellow]👋 再见！[/yellow]\n")
             return
-        
+
         if choice == 's':
             show_settings_menu(config)
             continue
-        
+
         try:
             idx = int(choice)
-            
+
             if idx == 0:
                 # 新建存档
                 if create_new_save(config):
@@ -276,14 +277,14 @@ def main():
                         import traceback
                         traceback.print_exc()
                         console.input("按回车键返回菜单...")
-            
+
             elif 1 <= idx <= len(saves):
                 # 加载现有存档
                 save_file = saves[idx - 1]
-                
+
                 # 尝试推断角色ID以更新Config (虽然GameEngine本身主要靠save_file加载)
                 # ...这里逻辑其实GameEngine内部已经自洽，Config主要用于APIKey等全局配置
-                
+
                 try:
                     game = GameEngine(config, save_file=save_file)
                     game.main_loop()

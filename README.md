@@ -218,7 +218,7 @@ python game.py
 ### ModuleNotFoundError
 
 ```bash
-pip install requests rich pyjson5
+pip install requests rich json5
 ```
 
 ### API 调用失败

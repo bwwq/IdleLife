@@ -2,7 +2,6 @@ import time
 import random
 import sys
 import json
-import msvcrt
 from rich.layout import Layout
 from rich.live import Live
 from rich.panel import Panel
@@ -19,11 +18,49 @@ from systems.combat import CombatSystem, Skill
 from systems.events import DynamicEventSystem
 from systems.relationships import RelationshipSystem
 import uuid
+import select
+try:
+    import msvcrt
+except ImportError:
+    import termios
+    import tty
+
+class WindowsInputHandler:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        pass
+
+    def poll_key(self):
+        if msvcrt.kbhit():
+            return msvcrt.getch().decode('utf-8', errors='ignore').lower()
+        return None
+
+class LinuxInputHandler:
+    def __enter__(self):
+        self.old_settings = termios.tcgetattr(sys.stdin)
+        tty.setcbreak(sys.stdin.fileno())
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        termios.tcsetattr(sys.stdin, termios.TCSADRAIN, self.old_settings)
+
+    def poll_key(self):
+        if select.select([sys.stdin], [], [], 0) == ([sys.stdin], [], []):
+            return sys.stdin.read(1).lower()
+        return None
+
+def InputHandler():
+    if sys.platform == 'win32':
+        return WindowsInputHandler()
+    else:
+        return LinuxInputHandler()
 
 class GameEngine:
     def __init__(self, config=None, reset_save=False, save_file=None):
         self.config = config if config else Config()
-        
+
         # 根据存档自动切换世界
         if save_file and not reset_save:
             try:
@@ -45,7 +82,7 @@ class GameEngine:
         self.player = Character(self.config, reset_save=reset_save, save_file=save_file)
         self.paused = False
         self.game_over = False
-        
+
         # Session stats
         self.session_stats = {
             "回合数": 0, "战斗次数": 0, "击杀数": 0,
@@ -60,39 +97,39 @@ class GameEngine:
     def handle_combat(self, enemy):
         print_event("战斗", f"遭遇了 {enemy['名称']} (Lv{enemy.get('等级', 1)})!")
         self.session_stats['战斗次数'] += 1
-        
+
         player = self.player
         p_stats = player.game_stats
-        
+
         # 战斗循环
         rounds = 0
         while p_stats['HP'] > 0:
             rounds += 1
             print_info(f"\n--- 第 {rounds} 回合 ---")
-            
+
             # 玩家回合
             dmg, crit = CombatSystem.execute_turn(player, enemy, console)
-            
+
             # 怪物死亡判定
             if 'HP' not in enemy:
                 enemy['HP'] = enemy.get('等级', 1) * 20
-            
+
             enemy['HP'] -= dmg
             print_info(f"⚔️  造成伤害: {dmg} (敌方剩余HP: {enemy['HP']})")
-            
+
             if enemy['HP'] <= 0:
                 print_success(f"💥 你击败了 {enemy['名称']}!")
                 self.session_stats['击杀数'] += 1
-                
+
                 # 掉落结算
                 exp = enemy.get('经验', 10)
                 gold = enemy.get('金币', random.randint(1, 5))
                 loot = enemy.get('掉落', [])
-                
+
                 player.gain_exp(exp)
                 p_stats['金币'] += gold
                 self.session_stats['总经验'] += exp
-                
+
                 if loot and random.random() < 0.3:
                     item = random.choice(loot)
                     # 尝试自动装备
@@ -110,9 +147,9 @@ class GameEngine:
                     else:
                         player.inventory.append(item)
                         print_success(f"📦 获得战利品: {item.get('name', '未知物品')}")
-                
+
                 print_info(f"💰 获得 {gold} 金币")
-                
+
                 # 不打不相识逻辑 (仅限NPC战斗)
                 if enemy.get('is_npc_battle'):
                     if random.random() < 0.5:
@@ -131,16 +168,16 @@ class GameEngine:
             if random.random() < max(0.05, dodge_rate):
                 print_info(f"💨 你闪避了 {enemy['名称']} 的攻击")
                 continue
-            
+
             # 使用战斗系统执行怪物回合 (怪物可能会放技能！)
             e_dmg, e_crit = CombatSystem.execute_turn(enemy, player, console)
-            
+
             player.take_damage(e_dmg)
             self.session_stats['受伤次数'] += 1
-            
+
             crit_msg = " [bold red](暴击!)[/bold red]" if e_crit else ""
             print_warning(f"🛡️  {enemy['名称']} 反击造成 {e_dmg} 点伤害{crit_msg} (剩余HP: {p_stats['HP']}/{p_stats['MaxHP']})")
-            
+
             if p_stats['HP'] <= 0:
                 # 濒死判定
                 if player.check_survival(enemy.get('等级', 1)):
@@ -150,12 +187,12 @@ class GameEngine:
                 else:
                     self.handle_death(f"被 {enemy['名称']} 击杀", f"被{enemy['名称']}击杀")
                     return False
-            
+
             # 回合结束MP恢复一丢丢
             player.heal(mp=2)
-            
+
             time.sleep(self.config.speed * 0.05) # 战斗节奏
-            
+
         return False
 
     def handle_death(self, death_summary, detailed_cause):
@@ -163,7 +200,7 @@ class GameEngine:
         print_error(f"☠️  {death_summary}")
         self.player.die(detailed_cause, self.session_stats['回合数'])
         self.session_stats['死亡次数'] += 1
-        
+
         # 检查是否有继承人
         heir_id, heir = self.player.get_eldest_child()
         if heir_id:
@@ -172,7 +209,7 @@ class GameEngine:
                 with console.status("[bold green]正在完成家族权力交接... (5s)[/bold green]"):
                     time.sleep(5)
                 return True # 继承成功
-        
+
         print_error("💔 没有继承人，家族血脉断绝...")
         self.game_over = True
         return False # 游戏结束
@@ -180,26 +217,26 @@ class GameEngine:
     def construct_prompt(self, event_type, event_data, extra_context=""):
         p = self.player
         stats = p.game_stats
-        
+
         # 1. 核心属性摘要 (只列出突出的)
         core_stats = []
         for k in ['STR', 'AGI', 'INT', 'CON', 'CHA', 'LUK']:
             val = stats.get(k, 10)
             if val >= 20: core_stats.append(f"{k}高({val})")
             elif val <= 5: core_stats.append(f"{k}低({val})")
-        
+
         attr_desc = ", ".join(core_stats) if core_stats else "属性均衡"
-        
+
         # 2. 精神状态
         san = stats.get('SAN', 50)
         max_san = stats.get('MaxSAN', 99)
         san_status = "精神正常"
         if san < 20: san_status = "精神崩溃/疯狂"
         elif san < 40: san_status = "精神恍惚/恐惧"
-        
+
         # 3. 提取角色人设核心信息
         char_desc = p.profile.get('角色描述', '一名冒险者')[:150]  # 限制长度
-        
+
         # 心理特征摘要
         psych = p.profile.get('心理特征', {})
         psych_summary = ""
@@ -213,7 +250,7 @@ class GameEngine:
                 psych_summary = "、".join(keywords[:6])  # 最多6个关键词
         elif isinstance(psych, str):
             psych_summary = psych[:50]
-        
+
         # 语言特征摘要
         lang = p.profile.get('语言特征', {})
         lang_summary = ""
@@ -233,7 +270,7 @@ class GameEngine:
                 lang_summary += f" | 示例: \"{examples[0][:30]}...\""
         elif isinstance(lang, str):
             lang_summary = lang[:50]
-        
+
         prompt = f"""【角色扮演指令】
 你现在必须完全扮演角色：{p.name}
 
@@ -259,21 +296,21 @@ class GameEngine:
 """
         return prompt
 
-    def ai_generate_child_personality(self, p1_name, p1_personality, p1_style, 
+    def ai_generate_child_personality(self, p1_name, p1_personality, p1_style,
                                        p2_name, p2_personality, p2_style, child_gender):
         """使用AI融合父母性格生成子嗣性格 (引入骰子判定天赋)"""
-        
+
         from systems.dice import DiceSystem
-        
+
         # 1. 投掷骰子决定先天运势
         # 使用默认50或父母平均幸运值
         luck_check, level, success = DiceSystem.check("投胎运势", 50)
-        
+
         fortune_desc = "普通孩子"
         if level == "critical": fortune_desc = "天选之子(大成功)"
         elif level == "fumble": fortune_desc = "被诅咒的孩子(大失败)"
         elif level == "hard": fortune_desc = "聪慧过人"
-        
+
         prompt = f"""请根据父母特点及【先天运势】生成孩子性格和名字。
 父/母1: {p1_name} (性格:{p1_personality})
 父/母2: {p2_name}
@@ -282,7 +319,7 @@ class GameEngine:
 
 请直接输出JSON（不要其他文字）：
 {{"name":"孩子名字(需符合父母文化风格)","personality":"性格描述(30字)","language_style":"口癖(15字)"}}"""
-        
+
         try:
             response, _ = self.ai.think_and_act(prompt)
             if response:
@@ -293,7 +330,7 @@ class GameEngine:
                     return (result.get('personality', ''), result.get('language_style', ''), result.get('name'))
         except Exception as e:
             print_warning(f"AI生成失败，使用默认融合: {e}")
-        
+
         # 备用：简单融合
         if random.random() < 0.5:
             personality = f"继承了{p1_name}的部分性格，又有点{p2_name}的影子"
@@ -301,7 +338,7 @@ class GameEngine:
         else:
             personality = f"性格像{p2_name}，但也有{p1_name}的一面"
             style = p2_style[:40] if p2_style else p1_style[:40]
-            
+
         return personality, style, None
 
 
@@ -310,10 +347,10 @@ class GameEngine:
             # 处理可能的骰子申请 [CHECK: 技能]
             from systems.dice import DiceSystem
             processed_response = DiceSystem.parse_and_roll(response, self.player)
-            
+
             print_character(self.player.name, processed_response)
             self.player.add_event_to_history("AI日志", processed_response, "")
-        
+
         if usage:
             self.session_stats['prompt_tokens'] += usage.get('prompt_tokens', 0)
             self.session_stats['completion_tokens'] += usage.get('completion_tokens', 0)
@@ -327,9 +364,9 @@ class GameEngine:
         age = p.save_data.get('age', 18)
         char_id = p.save_data.get('current_character_id')
         member = p.save_data.get('family_tree', {}).get('members', {}).get(char_id)
-        
+
         if not member: return
-        
+
         # 1. 结婚判定 (适婚年龄 18-50, 单身)
         if 18 <= age <= 50 and not member.get('spouse_id'):
             # 每回合 1% 概率结婚
@@ -347,12 +384,12 @@ class GameEngine:
                          name, data = random.choice(available)
                          spouse_npc = data.copy()
                          spouse_npc['名称'] = name
-                
+
                 # print(f"DEBUG: spouse_npc type: {type(spouse_npc)}, value: {spouse_npc}")
                 spouse_name = spouse_npc.get('名称', '神秘伴侣') if spouse_npc else "神秘伴侣"
                 spouse_id = str(uuid.uuid4())[:8]
                 member['spouse_id'] = spouse_id
-                
+
                 # 记录配偶 (简化，只存ID和名字)
                 # 实际可以加到family_tree里，但作为NPC可能不需要完整数据
                 print_success(f"💍 喜结良缘！你与 {spouse_name} 结婚了。")
@@ -365,20 +402,20 @@ class GameEngine:
         p = self.player
         char_id = p.save_data.get('current_character_id')
         member = parent_data # self.player.save_data['family_tree']['members'][char_id]
-        
+
         child_id = str(uuid.uuid4())[:8]
         child_gender = random.choice(['男', '女'])
-        child_name = f"{p.name}的{'儿子' if child_gender=='男' else '女儿'}" 
-        
+        child_name = f"{p.name}的{'儿子' if child_gender=='男' else '女儿'}"
+
         # 基因遗传 logic
         parent_genome = p.save_data.get('player_genome', {})
         spouse_genome = GeneticSystem.generate_random_genome() # 简化：每次随机生成配偶基因
-        
+
         child_genome = GeneticSystem.crossover(parent_genome, spouse_genome)
         child_genome, mutations = GeneticSystem.mutate(child_genome, mutation_rate=0.05)
         if mutations:
             print_info(f"🧬 基因突变: {', '.join(mutations)}")
-        
+
         # 创建子女记录
         child_data = {
             "name": child_name,
@@ -386,7 +423,7 @@ class GameEngine:
             "gender": child_gender,
             "generation": member.get('generation', 1) + 1,
             "parent_ids": [char_id, spouse_id],
-            "birth_turn": self.session_stats['回合数'], 
+            "birth_turn": self.session_stats['回合数'],
             "genome": child_genome,
             "gene_score": GeneticSystem.calculate_gene_score(child_genome),
             "gene_score": GeneticSystem.calculate_gene_score(child_genome),
@@ -394,7 +431,7 @@ class GameEngine:
             "language_style": "未知",
             "children_ids": []
         }
-        
+
         # 尝试生成性格
         try:
             p1 = p.psychology[:100]
@@ -402,7 +439,7 @@ class GameEngine:
             # 配偶信息缺失，用通用描述替代
             p2 = "未知"
             p2_style = "未知"
-            
+
             c_personality, c_style, c_name = self.ai_generate_child_personality(
                 p.name, p1, p1_style,
                 spouse_name, p2, p2_style,
@@ -410,7 +447,7 @@ class GameEngine:
             )
             child_data['personality'] = c_personality
             child_data['language_style'] = c_style
-            
+
             if c_name:
                 child_data['name'] = c_name
                 child_name = c_name
@@ -418,11 +455,11 @@ class GameEngine:
         except Exception as e:
             # print_error(f"性格生成错误: {e}")
             pass
-        
+
         p.save_data['family_tree']['members'][child_id] = child_data
         member['children_ids'].append(child_id)
         p.save()
-        
+
         print_success(f"👶 喜得贵子！{child_name} 出生了。(基因评分: {child_data['gene_score']})")
         p.add_event_to_history("生子", f"{child_name} 出生", "家族延续")
         with console.status("[bold green]👶 庆祝新生... (庆祝 5s)[/bold green]"):
@@ -434,9 +471,9 @@ class GameEngine:
         age = p.save_data.get('age', 18)
         char_id = p.save_data.get('current_character_id')
         member = p.save_data.get('family_tree', {}).get('members', {}).get(char_id)
-        
+
         if not member: return
-        
+
         # 1. 结婚判定 (适婚年龄 18-50, 单身)
         if 18 <= age <= 50 and not member.get('spouse_id'):
             # 每回合 1% 概率结婚
@@ -454,12 +491,12 @@ class GameEngine:
                          name, data = random.choice(available)
                          spouse_npc = data.copy()
                          spouse_npc['名称'] = name
-                
+
                 spouse_name = spouse_npc.get('名称', '神秘伴侣') if spouse_npc else "神秘伴侣"
                 spouse_id = str(uuid.uuid4())[:8]
                 member['spouse_id'] = spouse_id
                 member['spouse_name'] = spouse_name # 记录名字方便后续可以重构NPC对象
-                
+
                 print_success(f"💍 喜结良缘！你与 {spouse_name} 结婚了。")
                 p.add_event_to_history("结婚", f"与 {spouse_name} 结婚", "家族诞生")
 
@@ -473,7 +510,7 @@ class GameEngine:
                 "类型": "伴侣",
                 "id": spouse_id
             }
-            
+
             # 尝试亲密
             # 夫妻默认好感度高 -> 概率 DO
             # 但也不能每回合都判，稍微控制下频率，比如每回合 20% 概率尝试亲密
@@ -481,7 +518,7 @@ class GameEngine:
                 _, is_pregnant = RelationshipSystem.attempt_intimacy(p, spouse_npc)
                 if is_pregnant:
                     self.handle_birth(member, spouse_id, spouse_name)
-                    
+
             # 伴侣传授技能 (2% 概率)
             if random.random() < 0.02:
                  CombatSystem.ai_teach_skill(p, spouse_name, "伴侣", self.ai)
@@ -495,15 +532,15 @@ class GameEngine:
     def process_child_growth(self):
         """处理子嗣成长随机事件"""
         current_turn = self.session_stats['回合数']
-        
+
         char_id = self.player.save_data.get('current_character_id')
         members = self.player.save_data['family_tree']['members']
         current_char = members.get(char_id)
         if not current_char: return
-        
+
         child_ids = current_char.get('children_ids', [])
         valid_kids = []
-        
+
         for cid in child_ids:
             child = members.get(cid)
             if not child or child.get('death_turn'): continue
@@ -511,12 +548,12 @@ class GameEngine:
             age = (current_turn - birth) // RaceSystem.TURNS_PER_YEAR
             if 3 <= age < 16: # 3-16岁成长事件
                 valid_kids.append((cid, child, age))
-        
+
         if not valid_kids: return
-        
+
         cid, child, age = random.choice(valid_kids)
         name = child['name']
-        
+
         events = [
             (f"{name}在后院练习挥剑", "STR", 1),
             (f"{name}沉迷于阅读古籍", "INT", 1),
@@ -526,9 +563,9 @@ class GameEngine:
             (f"{name}在集市上灵活地穿梭", "AGI", 1)
         ]
         ev_desc, stat, val = random.choice(events)
-        
+
         print_info(f"📚 [家事] {ev_desc} ({stat} +{val})")
-        
+
         if 'growth_bonus' not in child: child['growth_bonus'] = {}
         child['growth_bonus'][stat] = child['growth_bonus'].get(stat, 0) + val
         self.player.save()
@@ -538,23 +575,23 @@ class GameEngine:
         # 安全检查：必须已婚
         if not member.get('spouse_id') or not member.get('spouse_name'):
             return
-        
+
         # 1. 生成诱惑对象
         lover_npc = self.world.get_random_npc(npc_type="可结伴")
         if not lover_npc: return
-        
+
         lover_name = lover_npc.get('名称', '神秘人')
         lover_desc = lover_npc.get('描述', '充满魅力')
-        
+
         # 2. 构建AI Prompt (Enhanced Roleplay)
         traits = player.get_traits()
         spouse_name = member.get('spouse_name', '配偶')
         children_ids = member.get('children_ids', [])
         num_children = len(children_ids)
-        
+
         # 获取人设详细信息
         char_desc = player.profile.get('角色描述', '一名普通的冒险者')[:150]
-        
+
         # 提取语言特征关键词（与construct_prompt一致）
         lang = player.profile.get('语言特征', {})
         lang_summary = ""
@@ -581,7 +618,7 @@ class GameEngine:
             family_desc = f"已婚，配偶是 {spouse_name}，暂时没有孩子"
         else:
             family_desc = f"已婚，配偶是 {spouse_name}，有 {num_children} 个孩子"
-        
+
         prompt = f"""【角色扮演指令】
 你现在必须完全沉浸在角色：{player.name} 中。
 你的设定：{char_desc}
@@ -606,7 +643,7 @@ class GameEngine:
         print_info(f"🤔 {player.name} 正在面对诱惑进行内心挣扎...")
         content, usage = self.ai.think_and_act(prompt)
         self.process_ai_response(content, usage)
-        
+
         # 4. 解析结果
         if content and "[DECISION: ACCEPT]" in content:
             print_warning(f"💓 [AI决定] 你未能抵挡诱惑...")
@@ -620,13 +657,13 @@ class GameEngine:
     def run_turn(self):
         self.session_stats['回合数'] += 1
         current_region_id = self.player.current_location
-        
+
         # 0. 自动换地图逻辑 (Auto-Travel)
         # 每10回合检查一次，避免过于频繁
         if self.session_stats['回合数'] % 10 == 0:
             current_region = self.world.get_region(current_region_id)
             player_level = self.player.game_stats['等级']
-            
+
             # 1. 检查是否等级过高，应该去更高级地图
             if current_region and player_level > current_region.get('max_level', 100) + 2:
                 # 寻找更高级的地图
@@ -639,7 +676,7 @@ class GameEngine:
                         print_success(f"🚀 [自动探索] 你感觉 {current_region.get('名称')} 已经没有挑战了，前往了新的地区：{region['名称']} (Lv.{r_min}-{r_max})")
                         current_region_id = region['id'] # 更新当前引用
                         break
-            
+
             # 2. 检查是否等级过低(比如通过修改或其他方式误入)，应该撤退
             elif current_region and player_level < current_region.get('min_level', 0) - 1:
                  # 寻找适合的低级地图
@@ -651,7 +688,7 @@ class GameEngine:
                         print_warning(f"🏳️ [自动撤退] {current_region.get('名称')} 太危险了，你撤退到了安全区域：{region['名称']}")
                         current_region_id = region['id']
                         break
-        
+
         # 1. 尝试触发随机事件（子嗣成长、商人等）
         if random.random() < 0.05:
             # 商人事件
@@ -661,17 +698,17 @@ class GameEngine:
                 self.session_stats['prompt_tokens'] += usage.get('prompt_tokens', 0)
                 self.session_stats['completion_tokens'] += usage.get('completion_tokens', 0)
                 self.session_stats['total_tokens'] += usage.get('total_tokens', 0)
-                
+
                 self.session_stats['completion_tokens'] += usage.get('completion_tokens', 0)
                 self.session_stats['total_tokens'] += usage.get('total_tokens', 0)
-        
+
         # 1.2 顿悟事件 (领悟新技能)
         if random.random() < 0.02 and self.player.game_stats['等级'] >= 5:
              CombatSystem.ai_learn_skill(self.player, self.ai)
 
         # 1.5 处理生命事件 (结婚生子)
         self.process_life_events()
-        
+
         # 1.6 子嗣成长 (5%概率)
         if random.random() < 0.05:
             self.process_child_growth()
@@ -681,23 +718,23 @@ class GameEngine:
         if death_cause == "old_age":
             self.handle_death(f"{self.player.name} 寿终正寝了...", "寿终正寝")
             if self.game_over: return
-            
+
         # 3. 地区主要事件
         event_type = self.world.get_random_event_type(current_region_id)
-        
+
         ai_input_data = ""
-        
+
         if event_type == "战斗":
             enemy = self.world.get_encounter(current_region_id, self.player.game_stats['等级'])
             ai_input_data = f"遭遇怪物：{enemy['名称']}"
             if not self.handle_combat(enemy):
                 if self.game_over: return
-        
+
         elif event_type == "探索":
             self.session_stats['探索次数'] += 1
             region_name = self.world.get_region(current_region_id).get('名称', current_region_id)
             world_name = self.world.data.get('世界名称', '异世界')
-            
+
             # 引入骰子系统
             from systems.dice import DiceSystem
 
@@ -707,7 +744,7 @@ class GameEngine:
             from systems.dice import DiceSystem
             import json
             import re
-            
+
             # 预先进行幸运判定，给 AI 参考，但最终由 AI 制定的结果为准
             luck_val = self.player.game_stats.get('幸运', 50)
             luck_roll, level, success = DiceSystem.check("探索运势", luck_val)
@@ -715,7 +752,7 @@ class GameEngine:
 
             explore_json = None
             found_item = None
-            
+
             if random.random() < self.config.ai_event_rate:
                 # 请求 AI 直接返回结构化数据
                 prompt = (f"角色在{world_name}的{region_name}探索。{luck_context}。\n"
@@ -736,15 +773,15 @@ class GameEngine:
             explore_desc = ""
             is_critical = False
             DiceSystem.last_result = None # 重置状态
-            
+
             # A. 使用 AI 生成的结果
             if explore_json:
                 explore_desc = explore_json.get('desc', '你四处看了看。')
-                
+
                 # 在处理物品前，先解析描述中的骰子判定
                 explore_desc = DiceSystem.parse_and_roll(explore_desc, self.player)
                 if DiceSystem.last_result == 'critical': is_critical = True
-                
+
                 # 处理物品
                 item_name = explore_json.get('item')
                 if item_name and str(item_name).lower() != 'null' and str(item_name).lower() != 'none':
@@ -755,17 +792,17 @@ class GameEngine:
                      base_item = base_item.copy()
                      base_item['name'] = item_name
                      base_item['desc'] = f"在{region_name}发现的{item_name}"
-                     
+
                      self.player.inventory.append(base_item)
                      explore_desc += f" (获得: {item_name})"
-                
+
                 # 处理 Sanity 扣除
                 cost = explore_json.get('san_cost', 0)
                 if cost > 0:
                     current_san = self.player.game_stats.get('SAN', 50)
                     self.player.game_stats['SAN'] = max(0, current_san - cost)
                     explore_desc += f" [理智 -{cost}]"
-                    if self.player.game_stats['SAN'] < 20: 
+                    if self.player.game_stats['SAN'] < 20:
                         explore_desc += " (精神崩溃...)"
 
             # B. Fallback 到传统逻辑
@@ -777,7 +814,7 @@ class GameEngine:
                      item_name = found_item.get('name', '未知物品')
                      explore_desc = explore_desc.replace("{item}", item_name)
                      self.player.inventory.append(found_item)
-                     
+
                 # 也要检查传统文本里是否有骰子判定
                 explore_desc = DiceSystem.parse_and_roll(explore_desc, self.player)
                 if DiceSystem.last_result == 'critical': is_critical = True
@@ -785,11 +822,11 @@ class GameEngine:
             # 随机奖励逻辑 (基础经验)
             exp = 5 + random.randint(0, self.player.game_stats['等级'])
             gold = 0
-            
+
             # 如果没找到物品，才给金币
             if not found_item and random.random() < 0.2:
                 gold = random.randint(1, 10)
-            
+
             # 大成功奖励翻倍
             if is_critical:
                 exp *= 5
@@ -799,20 +836,20 @@ class GameEngine:
             self.player.gain_exp(exp)
             self.player.game_stats['金币'] += gold
             self.session_stats['总经验'] += exp
-            
+
             # 发放物品
             if found_item:
                 self.player.inventory.append(found_item)
-            
+
             # 显示更沉浸的文本
-            reward_text = f" (经验+{exp}" 
+            reward_text = f" (经验+{exp}"
             if gold > 0: reward_text += f", 金币+{gold}"
             if found_item: reward_text += f", 获得: {item_name}"
             reward_text += ")"
-            
+
             print_event("探索", f"[{region_name}] {explore_desc}{reward_text}")
             ai_input_data = f"在{region_name}探索: {explore_desc}"
-            
+
         elif event_type == "休息":
             self.session_stats['休息次数'] += 1
             heal_hp = int(self.player.game_stats['MaxHP'] * 0.2)
@@ -827,14 +864,14 @@ class GameEngine:
             if npc:
                 print_event("NPC", f"你遇到了 {npc['名称']} ({npc['职业']})。")
                 ai_input_data = f"偶遇了{npc['名称']}，{npc['描述']}"
-                
+
                 # 简单交互逻辑
                 action = random.choice(["chat", "gift", "romance"])
-                
+
                 # 获取或初始化关系
                 rel_id, rel_data = RelationshipSystem.initialize_npc_relationship(self.player, npc, "偶遇")
                 affinity = rel_data['affection']
-                
+
                 if action == "chat":
                     greetings = [
                         f"{npc['名称']} 微笑着向你打招呼。",
@@ -847,7 +884,7 @@ class GameEngine:
                     val = random.randint(3, 6)
                     rel_data['affection'] += val
                     print_info(f"  (好感度 +{val} -> {rel_data['affection']})")
-                    
+
                 elif action == "gift":
                     gift_coin = random.randint(1, 10)
                     self.player.game_stats['金币'] += gift_coin
@@ -855,7 +892,7 @@ class GameEngine:
                     val = random.randint(5, 12)
                     rel_data['affection'] += val
                     print_info(f"  (好感度 +{val} -> {rel_data['affection']})")
-                    
+
                 elif action == "romance":
                     # 尝试发展关系
                     if affinity >= 80 and rel_data['status'] != "恋人":
@@ -869,15 +906,15 @@ class GameEngine:
                     elif affinity >= 20 and rel_data['status'] == "陌生人":
                          # 增加一个小状态提示
                          print_info(f"😊 你和 {npc['名称']} 算是熟人了。")
-                
+
                 # 状态更新提示
                 new_status = RelationshipSystem.get_relation_level(rel_data['affection'])
                 if new_status != rel_data.get('status_label', ''):
                      rel_data['status_label'] = new_status
-                
+
                 # 检查表白事件
                 RelationshipSystem.check_romance_events(self.player, rel_id, console)
-        
+
         elif event_type == "奇遇":
             # 尝试生成动态事件
             usage = None
@@ -890,7 +927,7 @@ class GameEngine:
                      ai_input_data = f"触发奇遇：{event_data['title']}"
                      # 统计token
                      self.process_ai_response(None, usage)
-            
+
             # 失败或未触发AI生成，回退到静态奇遇
             if not usage:
                 adv = self.world.get_random_adventure()
@@ -902,7 +939,7 @@ class GameEngine:
 
 
 
-        
+
         # 4. 生成角色主观反应 (根据配置概率)
         # 恢复丢失的逻辑
         if ai_input_data and random.random() < self.config.ai_event_rate:
@@ -910,7 +947,7 @@ class GameEngine:
                  prompt = self.construct_prompt(event_type, ai_input_data)
                  # 加上简单的防破防指令
                  prompt += "\n(请以第一人称简短吐槽或感慨，不要重复事件描述，30字以内)"
-                 
+
                  reaction, usage = self.ai.think_and_act(prompt)
                  if reaction:
                      # 清理可能的多余符号
@@ -926,81 +963,82 @@ class GameEngine:
              hist_len = len(self.player.save_data.get('event_history', []))
              threshold = self.config.history_compress_threshold
              retention = self.config.history_retention_count
-             
-             if hist_len >= threshold: 
+
+             if hist_len >= threshold:
                  print_info(f"🧠 历史记录达到{threshold}条，正在进行压缩...")
-                 
+
                  # 只总结要被移除的那部分(前N条)，保留后retention条作为新鲜记忆
                  keep_count = retention
                  history = self.player.save_data.get('event_history', [])
                  to_summarize = history[:-keep_count]
-                 
+
                  text = ""
                  for h in to_summarize:
                      text += f"{h['描述']}; "
-                     
+
                  prompt = f"用30字概括以下经历：{text[:500]}"
                  summary, _ = self.ai.think_and_act(prompt)
-                 
+
                  if summary:
                      self.player.compress_history(self.ai, summary, keep_count)
-        
+
         # 自动保存
         self.turns_since_save += 1
         if self.turns_since_save >= self.config.autosave_interval:
             self.player.save()
             self.turns_since_save = 0
-            
+
         time.sleep(self.config.speed * 0.1)
 
     def main_loop(self):
         print_header("✨ 游戏开始 ✨")
         print_info(f"当前角色: {self.player.name} | 'F'暂停 | 'S'查看摘要 | 'Q'退出")
-        
-        last_time = 0
-        
-        try:
-            while not self.game_over:
-                # 输入检测
-                if msvcrt.kbhit():
-                    key = msvcrt.getch()
-                    if key.lower() == b'f':
-                        self.paused = not self.paused
-                        status = "暂停" if self.paused else "继续"
-                        print_warning(f"\n⏸️  游戏{status}")
-                    elif key.lower() == b'q':
-                        print_warning("\n💾 正在保存并退出...")
-                        self.player.save()
-                        self.game_over = True
-                        break
-                    elif key.lower() == b's':
-                        # 查看摘要和状态
-                        console.clear()
-                        print_header(f"📜 {self.player.name} 的人生小结")
-                        
-                        summary = self.player.save_data.get('summary', '暂无摘要')
-                        print_info(f"\n[长期记忆]\n{summary}")
-                        
-                        history = self.player.save_data.get('event_history', [])
-                        print_info(f"\n[短期记忆 ({len(history)}条)]")
-                        for h in history[-5:]:
-                            print(f"  - [{h['时间']}] {h['描述']}")
-                            
-                        console.input("\n按回车键返回游戏...")
-                        console.clear()
-                        # 重绘界面提示
-                        print_header("✨ 游戏继续 ✨")
-                        print_info(f"当前角色: {self.player.name} | 'F'暂停 | 'S'查看摘要 | 'Q'退出")
 
-                if not self.paused:
-                    current_time = time.time()
-                    if current_time - last_time >= self.config.speed:
-                        self.run_turn()
-                        last_time = time.time()
-                        # 显示倒计时提示，不用每次都刷屏，只在回合结束提示一下
-                        # print_info(f"⏳ 等待 {self.config.speed}s ...")
-                
-                time.sleep(self.config.ui_refresh_rate)
+        last_time = 0
+
+        try:
+            with InputHandler() as input_handler:
+                while not self.game_over:
+                    # 输入检测
+                    key = input_handler.poll_key()
+                    if key:
+                        if key == 'f':
+                            self.paused = not self.paused
+                            status = "暂停" if self.paused else "继续"
+                            print_warning(f"\n⏸️  游戏{status}")
+                        elif key == 'q':
+                            print_warning("\n💾 正在保存并退出...")
+                            self.player.save()
+                            self.game_over = True
+                            break
+                        elif key == 's':
+                            # 查看摘要和状态
+                            console.clear()
+                            print_header(f"📜 {self.player.name} 的人生小结")
+
+                            summary = self.player.save_data.get('summary', '暂无摘要')
+                            print_info(f"\n[长期记忆]\n{summary}")
+
+                            history = self.player.save_data.get('event_history', [])
+                            print_info(f"\n[短期记忆 ({len(history)}条)]")
+                            for h in history[-5:]:
+                                print(f"  - [{h['时间']}] {h['描述']}")
+
+                            console.input("\n按回车键返回游戏...")
+                            console.clear()
+                            # 重绘界面提示
+                            print_header("✨ 游戏继续 ✨")
+                            print_info(f"当前角色: {self.player.name} | 'F'暂停 | 'S'查看摘要 | 'Q'退出")
+
+                    if not self.paused:
+                        current_time = time.time()
+                        if current_time - last_time >= self.config.speed:
+                            self.run_turn()
+                            last_time = time.time()
+                            # 显示倒计时提示，不用每次都刷屏，只在回合结束提示一下
+                            # print_info(f"⏳ 等待 {self.config.speed}s ...")
+
+                    time.sleep(self.config.ui_refresh_rate)
 
         except KeyboardInterrupt:
             print_warning("\n\n⚠️  检测到强制退出信号...")
@@ -1018,21 +1056,21 @@ class GameEngine:
         duration = int(end_time - self.start_time)
         print_header("\n=== 游戏结束 ===")
         print_info(f"本次存活时间: {duration}秒")
-        
+
         # 打印本次会话总结
         self.print_session_summary()
-        
-        
+
+
         self.player.update_lifetime_stats(self.session_stats, duration)
-        
+
         console.input("\n请按回车键结束游戏...")
 
     def apply_game_effect(self, effect):
         """应用游戏效果 (解析JSON)"""
         if not effect: return
-        
+
         p = self.player
-        
+
         # 递归处理 '随机'
         if '随机' in effect:
             chosen = random.choice(effect['随机'])
@@ -1050,11 +1088,11 @@ class GameEngine:
             elif isinstance(effect['治疗'], int):
                 p.heal(effect['治疗'])
                 print_success(f"💚 恢复了 {effect['治疗']} 点生命")
-        
+
         # 经验
         if '经验' in effect:
             p.gain_exp(effect['经验'])
-            
+
         # 金币 (兼容 '金币' 和 '获得金币')
         gold = effect.get('金币', effect.get('获得金币', 0))
         if gold > 0:
@@ -1079,7 +1117,7 @@ class GameEngine:
                 if stat in p.game_stats:
                     p.game_stats[stat] += val
                     print_success(f"💪 {stat} 永久增加了 {val}点！")
-                    
+
         # 触发NPC交友
         if effect.get('触发NPC交友'):
              npc = self.world.get_random_npc('可结伴')
@@ -1109,12 +1147,12 @@ class GameEngine:
         """打印本次会话的统计信息"""
         stats = self.session_stats
         life = self.player.save_data.get('lifetime_stats', {})
-        
+
         # 计算累计值 (当前存档累积 + 本次)
         total_turns = life.get('总回合数', 0) + stats['回合数']
         total_tokens = life.get('总total_tokens', 0) + stats['total_tokens']
         total_exp = life.get('总获得经验', 0) + stats['总经验']
-        
+
         # 1. 基础统计
         summary_text = f"""
 [bold green]--- 📊 数据结算 ---[/bold green]
@@ -1132,7 +1170,7 @@ class GameEngine:
 💰 [bold yellow]总消耗Token: {total_tokens}[/bold yellow]
 """
         console.print(Panel(summary_text, title="📊 冒险结算", border_style="blue"))
-        
+
         # 2. AI生成剧情总结
         print_info("🧠 正在生成本次冒险的剧情回顾...")
         try:
@@ -1141,7 +1179,7 @@ class GameEngine:
             # 这里取最近20条，假设一局游戏也就这么多有效记录
             history = self.player.save_data.get('event_history', [])
             recent_events = history[-30:] if len(history) > 30 else history
-            
+
             if not recent_events:
                 print_warning("暂无足够事件生成总结。")
                 return
@@ -1149,7 +1187,7 @@ class GameEngine:
             text = ""
             for h in recent_events:
                 text += f"[{h['时间']}] {h['描述']} -> {h['结果']}\n"
-                
+
             prompt = f"""
 请根据以下冒险日志，用一段通俗幽默的话总结 {self.player.name} 这次的游戏经历（100字左右）：
 重点关注：发生了什么趣事、获得了什么成就、以及最后的结局（是主动退出还是意外死亡）。
@@ -1164,6 +1202,6 @@ class GameEngine:
                 # 累加Token消耗
                 if usage:
                      print_info(f"(本次总结消耗: {usage.get('total_tokens', 0)} tokens)")
-                     
+
         except Exception as e:
             print_error(f"生成总结失败: {e}")
